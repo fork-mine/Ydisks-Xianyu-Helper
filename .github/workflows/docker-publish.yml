@@ -192,7 +192,7 @@ jobs:
           context: .
           file: Dockerfile.debian13
           platforms: ${{ matrix.platform }}
-          tags: ydisks-pr-verify:${{ matrix.arch }}
+          tags: ${{ github.event_name == 'pull_request' && format('ydisks-pr-verify:{0}', matrix.arch) || '' }}
           build-args: |
             APP_VERSION=${{ needs.verify.outputs.app_version }}
             VCS_REF=${{ github.sha }}
@@ -200,8 +200,8 @@ jobs:
           outputs: ${{ github.event_name == 'pull_request' && 'type=docker' || format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.image.outputs.name) }}
           cache-from: type=gha,scope=ydisks-docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=ydisks-docker-${{ matrix.arch }}
-          provenance: mode=max
-          sbom: true
+          provenance: ${{ github.event_name != 'pull_request' && 'mode=max' || 'false' }}
+          sbom: ${{ github.event_name != 'pull_request' }}
 
       - name: 验证待发布镜像中的 Chromium 与服务
         shell: bash
