@@ -47,17 +47,19 @@ func (s *Server) cloneLibraryProduct(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(cloneErr, itemapp.ErrStockCredentialChanged):
 			writeErrRequest(w, r, http.StatusConflict, "账号凭证已变化，请刷新账号后重试")
 		case errors.Is(cloneErr, itemapp.ErrStockRiskVerification):
-			writeErrRequest(w, r, http.StatusBadGateway, "闲鱼要求安全验证，请先完成验证后重试")
+			// 仅记录稳定错误分类，不能把平台响应原文或凭证带入日志。
+			writeInternalErrRequest(w, r, http.StatusBadGateway, "闲鱼要求安全验证，请先完成验证后重试", itemapp.ErrStockRiskVerification)
 		case errors.Is(cloneErr, itemapp.ErrStockSessionExpired):
-			writeErrRequest(w, r, http.StatusBadGateway, "源账号登录已失效，请重新登录")
+			writeInternalErrRequest(w, r, http.StatusBadGateway, "源账号登录已失效，请重新登录", itemapp.ErrStockSessionExpired)
 		case errors.Is(cloneErr, itemapp.ErrStockUnsupported), errors.Is(cloneErr, itemapp.ErrStockEditUnsupported):
 			writeErrRequest(w, r, http.StatusUnprocessableEntity, "该商品暂不支持读取完整详情")
 		case errors.Is(cloneErr, context.DeadlineExceeded):
-			writeErrRequest(w, r, http.StatusGatewayTimeout, "商品克隆已超时，请检查详情和图片后重试")
+			writeInternalErrRequest(w, r, http.StatusGatewayTimeout, "商品克隆已超时，请检查详情和图片后重试", context.DeadlineExceeded)
 		case errors.Is(cloneErr, context.Canceled):
 			writeErrRequest(w, r, http.StatusRequestTimeout, "商品克隆已取消")
 		case errors.As(cloneErr, &upstream):
-			writeErrRequest(w, r, http.StatusBadGateway, "闲鱼商品详情读取失败，请稍后重试")
+			// upstream.Error 固定为脱敏摘要，不展开其外部 Cause。
+			writeInternalErrRequest(w, r, http.StatusBadGateway, "闲鱼商品详情读取失败，请稍后重试", upstream)
 		default:
 			writeLibraryError(w, r, cloneErr, "创建商品模板失败")
 		}
