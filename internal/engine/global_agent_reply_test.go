@@ -28,7 +28,7 @@ func TestGlobalAgentDefaultRoutingAndPriority(t *testing.T) {
 	if err := service.Handle(t.Context(), chatMsg("未配置", "item", "off")); err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.requests) != 0 || delivery.count() != 0 {
+	if len(agent.seen()) != 0 || delivery.count() != 0 {
 		t.Fatal("未配置时不应调用全局 Agent")
 	}
 	// write 是明确开启的个人配置，不从历史 AI 或账号配置推导开关。
@@ -41,7 +41,7 @@ func TestGlobalAgentDefaultRoutingAndPriority(t *testing.T) {
 	if err := service.Handle(t.Context(), chatMsg("关闭", "item", "disabled")); err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.requests) != 0 {
+	if len(agent.seen()) != 0 {
 		t.Fatal("保存地址但关闭时不应调用")
 	}
 	write.Enabled = true
@@ -53,7 +53,9 @@ func TestGlobalAgentDefaultRoutingAndPriority(t *testing.T) {
 	if err := service.Handle(t.Context(), chatMsg("开启", "item", "real-chat")); err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.requests) != 1 || agent.requests[0].AccountID != "cid" || agent.requests[0].ChatID != "real-chat" || delivery.count() != 2 {
+	// requests 是持锁复制的 HTTP 请求快照，不跨 goroutine 直接读取脚本服务的可变切片。
+	requests := agent.seen()
+	if len(requests) != 1 || requests[0].AccountID != "cid" || requests[0].ChatID != "real-chat" || delivery.count() != 2 {
 		t.Fatal("全局配置未保持实际账号和会话")
 	}
 	if delivery.messages[0].AccountID != "cid" || delivery.messages[1].AccountID != "cid" {
@@ -67,7 +69,7 @@ func TestGlobalAgentDefaultRoutingAndPriority(t *testing.T) {
 	if err := service.Handle(t.Context(), chatMsg("精确词", "item", "keyword")); err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.requests) != 1 || delivery.messages[2].Text != "人工规则" {
+	if len(agent.seen()) != 1 || delivery.messages[2].Text != "人工规则" {
 		t.Fatal("关键词被全局 Agent 重复处理")
 	}
 	// specific 是账号级 Agent；同一通用协议返回结果后必须终止，不再重复调用个人配置。
@@ -81,15 +83,33 @@ func TestGlobalAgentDefaultRoutingAndPriority(t *testing.T) {
 	if err := service.Handle(t.Context(), chatMsg("账号优先", "item", "specific")); err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.requests) != 1 || delivery.messages[3].Text != "账号规则" {
+	if len(agent.seen()) != 1 || delivery.messages[3].Text != "账号规则" {
 		t.Fatal("具体 Agent 已接手时全局重复回复")
 	}
 	// err 是具体配置不接手后进入个人配置的调用结果。
 	if err := service.Handle(t.Context(), chatMsg("具体不接手", "item", "fallback")); err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.requests) != 2 {
+	if len(agent.seen()) != 2 {
 		t.Fatal("具体配置明确不接手后未进入个人全局配置")
+	}
+	// groupAgent 在同一用户的商品分组上精确接手，不能再触发账号或个人 Agent。
+	groupAgent := &scriptedAgent{responses: []scriptedResponse{{body: `{"handled":true,"replies":[{"text":"分组规则"}]}`}}}
+	write.EndpointURL = groupAgent.serve(t)
+	// group、groupErr 是真实分组配置及其创建错误。
+	group, groupErr := store.ItemGroups.Create(t.Context(), 1, db.ItemGroupWrite{Name: "测试分组", AgentReplyWrite: write})
+	if groupErr != nil {
+		t.Fatal(groupErr)
+	}
+	// groupErr 是商品归入该用户分组的持久化结果。
+	if groupErr = store.ItemGroups.AssignItem(t.Context(), 1, "cid", "grouped-item", group.ID); groupErr != nil {
+		t.Fatal(groupErr)
+	}
+	if groupErr = service.Handle(t.Context(), chatMsg("分组优先", "grouped-item", "group-chat")); groupErr != nil {
+		t.Fatal(groupErr)
+	}
+	if len(groupAgent.seen()) != 1 || len(agent.seen()) != 2 || len(specific.seen()) != 2 {
+		t.Fatal("商品分组已接手却仍重复调用其他 Agent")
 	}
 	// err 创建没有个人 Agent 的另一用户，账号不能套用管理员的全局配置。
 	if _, err := store.Users.Create(t.Context(), "global-other", "other@example.test", "fixture-password"); err != nil {
@@ -110,7 +130,7 @@ func TestGlobalAgentDefaultRoutingAndPriority(t *testing.T) {
 	if result, err := other.Reply(t.Context(), chatMsg("跨用户", "item", "real-chat")); err != nil || result != nil {
 		t.Fatal("其他用户错误继承全局配置")
 	}
-	if len(agent.requests) != 2 {
+	if len(agent.seen()) != 2 {
 		t.Fatal("跨用户消息触发了本用户 Agent")
 	}
 }

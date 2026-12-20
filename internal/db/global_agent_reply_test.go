@@ -111,3 +111,46 @@ func TestGlobalAgentRepositoryLifecycle(t *testing.T) {
 		t.Fatal("写入存储错误被吞掉")
 	}
 }
+
+// TestGlobalAgentMigrationFailureBoundaries 验证迁移的查询、扫描和密文回写错误都会中止，不以默认值隐藏损坏数据。
+func TestGlobalAgentMigrationFailureBoundaries(t *testing.T) {
+	t.Setenv("XIANYU_DATA_KEY", "migration-fixture-data-key")
+	// scenario 是要注入的 SQL 边界故障；只修改各子测试临时数据库。
+	for _, scenario := range []string{"query", "scan", "update"} {
+		t.Run(scenario /* t 是当前故障场景独占的测试生命周期。 */, func(t *testing.T) {
+			// store 是当前故障场景独占的临时数据库，不复用其他测试或业务数据。
+			store, _ := newAgentReplyTestStore(t)
+			// err 是重建故障夹具表的执行结果，绝不输出令牌数据。
+			_, err := store.DB.ExecContext(t.Context(), `DROP TABLE global_agent_reply_settings`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "query" {
+				if _, err = store.DB.ExecContext(t.Context(), `CREATE TABLE global_agent_reply_settings(user_id INTEGER, auth_token TEXT)`); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "scan" {
+					if _, err = store.DB.ExecContext(t.Context(), `INSERT INTO global_agent_reply_settings VALUES (NULL,'fixture-legacy')`); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if _, err = store.DB.ExecContext(t.Context(), `INSERT INTO global_agent_reply_settings VALUES (1,'fixture-legacy')`); err != nil {
+						t.Fatal(err)
+					}
+					if _, err = store.DB.ExecContext(t.Context(), `CREATE TRIGGER reject_global_update BEFORE UPDATE ON global_agent_reply_settings BEGIN SELECT RAISE(FAIL,'fixture-write-failure'); END`); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			// tx、err 是当前测试独占迁移事务，失败后必须回滚，不提交部分敏感值升级。
+			tx, err := store.DB.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if err = migrateLegacyGlobalAgentTokens(t.Context(), tx, store.GlobalAgentReply.codec); err == nil {
+				t.Fatal("迁移故障未中止")
+			}
+		})
+	}
+}
