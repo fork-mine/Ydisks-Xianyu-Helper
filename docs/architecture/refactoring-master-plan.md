@@ -16,6 +16,10 @@
 
 ## 当前状态
 
+2026-12-20（个人全局 Agent，独立功能分支）：在原 AI 智能回复区域复用规则模块的通用 Agent 配置表单，由应用壳注入设置页；普通用户从既有规则 Agent 页访问同一记录，系统设置管理员权限不变。新增三方言迁移 00081，个人配置按登录用户隔离、默认关闭，不迁移或启用历史 AI；令牌使用独立用户用途域加密，摘要不读取令牌，测试与保存复用既有输入校验和换源重输限制。运行时按实际账号非敏感属主选择配置，关键词及具体 Agent 已接手时不重复处理；协议、取消、人工接管和聊天图片下载/上传/投递仍走既有链路，不新增 AI Webhook 协议或绕过出站策略。个人外部平台会话按用户、地址及令牌摘要隔离，旧账号/分组会话标识不变。OpenAPI、真实路由契约、前端生成类型和中英文 Wiki 同步；不改 Actions、冻结 CAPTCHA、规则匹配或六阶段状态。独立规则分支保留 00082，默认集成顺序为 00081→00082，不将先执行 00082 的测试数据库作为反向升级来源；本任务不合并或部署。
+
+本功能验证：`go test ./internal/db ./internal/application/agentreply ./internal/adapter ./internal/engine ./internal/server -run 'GlobalAgent|AgentReply|AgentReplier|ItemGroup' -count=1 -coverprofile=cover-global-target-final.out` 通过；新增个人应用方法、适配器、HTTP、配置仓储读写及配置发送分派定向语句覆盖率 100%，敏感迁移另补查询、损坏行扫描、回写故障用例，剩余游标迭代/关闭的驱动 I/O 异常属于环境故障验证范围。`npm --prefix frontend run test:coverage -- --maxWorkers=4 --reporter=dot` 通过 193 文件、1215 测试，前端语句覆盖率 94.21%；以上未设置 `RUN_BROWSER_INTEGRATION=1`。真实 HTTP 契约、OpenAPI 全成功场景、日志门禁、注释、架构、文档、类型、构建、vet 与受影响包 lint 均通过，1440/390 本地 Chromium 全量夹具验收通过。Windows 完整 `go test -coverprofile=cover-global-final.out ./...` 报告语句 89.0% 但未通过：除文件权限/锁文件及其他包失败，四项旧迁移测试仍硬编码版本 80，与本分支 81 不符；按随后“不改测试断言”的指令未调整期望，不能声称全量通过。独立规则分支已有版本 82 期望，后续集成按其原提交处理。`RUN_BROWSER_INTEGRATION=1 go test -coverprofile=cover-global-browser.out ./internal/browser` 报告 64.3%，冻结滑块轨迹集成断言失败，未改冻结路径；`go test -race -timeout 40m ... -run '^TestGlobalAgent'` 因当前 `CGO_ENABLED=0` 无法运行。真实账号、平台上传/买家发送与镜像打包未验证，所有相关测试均使用本地边界替身，无凭证写入文档或日志。
+
 2026-12-19（商品分组与每组独立 Agent 回复，PR #195）：独立于六阶段计划的用户需求，六阶段状态未变。新增迁移 00080（分组表、成员表、模板分组列，三方言）。分组按用户隔离、可跨该用户的账号；买家消息按商品所属分组选择 Agent，未分组或分组未启用/无地址时使用账号级配置。分组接口仅限登录会话，不开放访问令牌；不产生 MTOP 请求。
 
 2026-12-19（补齐 ydxianyu-cli 与运营 Skill 的功能覆盖）：独立于六阶段计划的用户需求，六阶段状态未变，无迁移。令牌可调用的接口均有专用 CLI 命令（重复与兼容路由除外，列在 Skill 中），并由测试守护命令覆盖与权限声明一致。新增令牌权限 `accounts:manage`、`items:manage`、`chat:manage`、`analytics:read`、`notifications:read`；放行账号自动发货与自动确认发货开关（同一接口）、自动化暂停、备注、启停，商品库存读写与多规格、多数量发货开关，买家备注与快捷回复维护，卡密库存追加与售出记录、订单已发卡密，经营统计与通知绑定摘要。账号综合设置与长登录、卡密导出/批量导入/API 编辑器、订单刷新/发货/改价/补发/归属审批、聊天发图/商品卡片/已读/删除会话、资源库图片删除与表格导入、通知渠道继续拒绝令牌。卡密售出记录响应补充 `Cache-Control: no-store`。
