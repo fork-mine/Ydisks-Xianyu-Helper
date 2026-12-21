@@ -13,6 +13,25 @@ const session: ChatSession = { account_id: 'account-a', chat_id: 'same', peer_us
 beforeEach(/* 每个用例重置本地 API 替身，不访问平台。 */ () => { vi.resetAllMocks(); });
 afterEach(/* 清理到期测试的模拟时间。 */ () => { vi.useRealTimers(); });
 
+test('旧到期读取不能覆盖随后确认的交回操作', /* 按命令代际拒绝较早本地查询，不新增查询循环。 */ async () => {
+  // complete 控制故意晚于 PUT 返回的原本地摘要读取。
+  let complete!: (value: { /** 原本地分页的会话，不允许扇出。 */ sessions: ChatSession[]; /** 是否存在更多页，本用例不得继续读取。 */ has_more: boolean }) => void;
+  vi.mocked(getChatSessionPage).mockImplementation(/* 本地查询只执行一次，由测试安排旧响应顺序。 */ () => new Promise(/* resolve 保存原页响应完成函数。 */ resolve => { complete = resolve; }));
+  // paused 的截止已到，触发一次有界本地对账。
+  const paused = { ...session, handoff: { ...session.handoff!, paused: true, resume_at: Date.now() / 1000 - 1 } };
+  // onUpdated 只能收到较新的 PUT 状态。
+  const onUpdated = vi.fn();
+  vi.mocked(transferChatConversation).mockResolvedValue(session);
+  // hook 保持列表生命周期，读取和动作共享代际。
+  const hook = renderHook(/* 当前选择仍是原账号会话。 */ () => useConversationHandoff(paused, onUpdated));
+  await waitFor(/* 等待旧读取已经开始。 */ () => expect(getChatSessionPage).toHaveBeenCalledTimes(1));
+  await act(/* 新操作先确认交回。 */ async () => { await hook.result.current.transfer('ai'); });
+  await act(/* 旧暂停响应最后到达也不能撤销新结果。 */ async () => { complete({ sessions: [paused], has_more: false }); });
+  expect(onUpdated).toHaveBeenCalledTimes(1);
+  expect(onUpdated).toHaveBeenCalledWith(session);
+  hook.unmount();
+});
+
 test('转人工和交回只使用真实账号会话与原样版本', /* 验证两个动作的请求身份与成功上报。 */ async () => {
   // updated、onUpdated、hook 是服务端确认摘要、状态接收方和被测命令 Hook。
   const updated = { ...session, handoff: { ...session.handoff!, paused: true, explicit: true, version: 'next' } };
@@ -35,11 +54,16 @@ test('失败不乐观恢复；无状态时不发请求', /* 验证冲突及运�
   await act(/* 失败必须保留状态。 */ async () => { await hook.result.current.transfer('ai'); });
   expect(hook.result.current.error).toBe('版本冲突');
   expect(onUpdated).not.toHaveBeenCalled();
+  vi.mocked(transferChatConversation).mockResolvedValue(session);
+  await act(/* 明确失败后允许用户重试，不自动反向操作或发送消息。 */ async () => { await hook.result.current.transfer('human'); });
+  expect(hook.result.current.error).toBe('');
+  expect(onUpdated).toHaveBeenCalledWith(session);
+  expect(transferChatConversation).toHaveBeenCalledTimes(2);
   hook.unmount();
   // unavailable 是离线账号摘要，不应补造版本或门禁。
   const unavailable = renderHook(/* 缺失状态不允许发起切换。 */ () => useConversationHandoff({ ...session, handoff: undefined }, onUpdated));
   await act(/* 无运行时状态立即停止。 */ async () => { await unavailable.result.current.transfer('human'); });
-  expect(transferChatConversation).toHaveBeenCalledTimes(1);
+  expect(transferChatConversation).toHaveBeenCalledTimes(2);
 });
 
 test('切换账号卸载后丢弃旧响应，并阻止同一帧重复点击', /* 模拟相同会话 ID 下第一账号请求晚于第二账号选择完成。 */ async () => {

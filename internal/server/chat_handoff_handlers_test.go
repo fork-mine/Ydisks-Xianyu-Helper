@@ -7,8 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"xianyu-go/internal/application/apikey"
 	chatapp "xianyu-go/internal/application/chat"
+	"xianyu-go/internal/db"
 )
 
 // handoffContractPort 在完整 Router 中提供不含平台能力的接管用例，授权中间件仍使用真实实现。
@@ -17,6 +20,56 @@ type handoffContractPort struct {
 	contractChatPort
 	// failure 是应用层明确返回的错误，用于验证真实 handler 状态映射。
 	failure error
+}
+
+// TestConversationHandoffBearerScopes 经真实认证中间件验证只读、只接管和组合令牌，不连接平台或发送消息。
+func TestConversationHandoffBearerScopes(t *testing.T) {
+	// srv、store、cleanup 是隔离数据库与完整路由，不启动任何真实账号。
+	srv, store, cleanup := newTestServer(t)
+	defer cleanup()
+	srv.applications.chat = handoffContractPort{}
+	// ctx 是签发本地测试凭据的生命周期。
+	ctx := context.Background()
+	// owner、err 是固定本地账号属主，令牌不得改变请求中的实际用户身份。
+	owner, err := store.Users.GetAdmin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// handler 是使用真实 Cookie/Bearer 中间件的 chi 路由。
+	handler := srv.Router()
+	// scenario 分别验证缺少或具备 chat:read/chat:takeover 的组合。
+	for _, scenario := range []struct {
+		// name 是隔离凭据记录 ID，scopes 是授予的最小能力。
+		name   string
+		scopes []string
+		// readStatus、writeStatus 是真实中间件必须返回的权限结果。
+		readStatus, writeStatus int
+	}{{"read", []string{apikey.ScopeChatRead}, 200, 403}, {"takeover", []string{apikey.ScopeChatTakeover}, 403, 200}, {"both", []string{apikey.ScopeChatRead, apikey.ScopeChatTakeover}, 200, 200}} {
+		// token 仅用于隔离本地认证，禁止写入失败输出或产品文档。
+		token := apikey.TokenPrefix + "handoff-scope-fixture-" + scenario.name
+		// record 只持久化令牌摘要，不使用真实秘密或网络目标。
+		record := db.APIAccessToken{ID: "handoff-" + scenario.name, UserID: owner.ID, Name: scenario.name, TokenHash: apikey.HashToken(token), Prefix: token[:len(apikey.TokenPrefix)+8], Scopes: scenario.scopes, CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		// createErr 是隔离令牌摘要写入失败。
+		if createErr := store.APIAccessTokens.Create(ctx, record); createErr != nil {
+			t.Fatal(createErr)
+		}
+		// operation 是当前令牌应允许或拒绝的只读/明确动作请求。
+		for _, operation := range []struct {
+			// method、path 是既有公开接口，status 是该 scope 组合的期望结果。
+			method, path string
+			status       int
+		}{{http.MethodGet, "/api/v1/chat/sessions?account_id=acc1", scenario.readStatus}, {http.MethodPut, "/api/v1/chat/sessions/handoff", scenario.writeStatus}} {
+			// request 携带只对当前测试服务器有效的 Bearer，不发送任何买家消息。
+			request := httptest.NewRequest(operation.method, operation.path, strings.NewReader(`{"account_id":"acc1","chat_id":"same","mode":"human","version":"0"}`))
+			request.Header.Set("Authorization", "Bearer "+token)
+			// response 捕获真实中间件授权后的状态。
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != operation.status {
+				t.Fatalf("scope=%s method=%s status=%d want=%d", scenario.name, operation.method, response.Code, operation.status)
+			}
+		}
+	}
 }
 
 // TransferConversation 返回实际 accountID/chatID 与 mode 对应的摘要，不创建发送端口。

@@ -5,6 +5,7 @@ import { emojiURL,renderXianyuText,xianyuEmojis } from '../../../chatEmojis';
 import type { AccountDetail,ChatMessage,ChatSession } from './api';
 import { confirmedOutgoingMessageFromError,deleteChatSession,getAccountDetails,getAccountRuntimeStatuses,getChatMessagePage,getChatSessionPage,markChatRead,sendChatImage,sendChatLibraryImage,sendChatMessage,uncertainOutgoingMessageFromError } from './api';
 import { publishChatUnreadStatus,subscribeToChatLiveEvents } from './liveEvents';
+import { useConversationHandoff } from './useConversationHandoff';
 import { aggregateChatSessions,collectChatReadReceipts,filterChatSessions,formatClock,isChatAbortError,isCurrentChatRequest,markOutgoingMessagesReadByIncoming,mergeChatSessions,mergeLiveMessage,mergeOlderMessages,messageTime } from './state';
 import type { ChatFeatureState,ChatLiveState,SessionsByAccount } from './types';
 import type { ChatDeepLink } from '../../../shared/browser/chatDeepLink';
@@ -33,6 +34,8 @@ const reportChatRead = (...args: Parameters<typeof markChatRead>): void => {
 
 /** Chat Hook 对外暴露的状态、引用和交互动作。 */
 export type UseChatResult = ChatFeatureState & {
+  /** 列表生命周期拥有的接管命令，切换标题不会取消原命令。 */
+  handoffCommands: ReturnType<typeof useConversationHandoff>;
   /** 接收动作确认后的同一账号会话门禁，不修改选择或发送消息。 */
   acceptHandoffSession: (session: ChatSession) => void;
   /** allAccounts 仅控制列表范围，不改变消息和发送所属账号。 */
@@ -971,7 +974,6 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
 
   /** 把已确认切换结果合并到同一账号同一会话；不允许旧选择改写当前选择。 */
   const acceptHandoffSession = useCallback(/* session 是动作返回的服务器摘要。 */ (session: ChatSession): void => {
-    if (session.account_id !== activeAccountRef.current || session.chat_id !== activeChatRef.current) return;
     // 终止旧列表与追加页，避免动作确认后旧摘要把较新门禁覆盖；不改变已加载分页和当前选择。
     sessionSequence.current += 1;
     sessionController.current?.abort();
@@ -982,7 +984,11 @@ export const useChat = (initialChatLink?: ChatDeepLink): UseChatResult => {
     setSessionsByAccount(/* current 是唯一会话状态容器，更新只覆盖门禁字段。 */ current => ({ ...current, [session.account_id]: (current[session.account_id] || []).map(/* candidate 是同一真实账号下的摘要。 */ candidate => candidate.chat_id === session.chat_id ? { ...candidate, handoff: session.handoff } : candidate) }));
   }, []);
 
+  // handoffCommands 与唯一会话列表一起存活，晚到结果只更新响应中的账号会话，不改变当前选择。
+  const handoffCommands = useConversationHandoff(selectedSession, acceptHandoffSession);
+
   return {
+    handoffCommands,
     acceptHandoffSession,
     allAccounts, setAllAccounts, selectSession,
     accounts, activeAccountID, activeSessions, selectedSession, activeAccount, messages, search, unreadOnly, draft, loading, messagesLoading, olderLoading, hasOlder, contactsLoading, hasMoreContacts: allAccounts ? Object.values(storedHasMoreContacts).some(/* hasMore 是授权账号本地缓存分页状态。 */ hasMore => hasMore) : platformHasMoreContacts[activeAccountID] === true || storedHasMoreContacts[activeAccountID] === true, emojiOpen, sending, error, sendNotice, liveState, pendingImage,
