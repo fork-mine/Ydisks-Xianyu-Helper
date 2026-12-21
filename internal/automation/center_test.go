@@ -593,6 +593,10 @@ func TestReviewAutomationsDoNotRequireOrderDetail(t *testing.T) {
 	for i, trigger := range []string{TriggerBuyerReviewed, TriggerReviewMissingTimeout} {
 		// task 用于本次流程后续判断的任务
 		task := Task{Source: "ws", AccountID: "cid", TriggerType: trigger, OrderStatus: "shipped", OrderID: fmt.Sprintf("review-no-detail-%d", i), ItemID: "item-no-detail", ChatID: "chat", BuyerID: "buyer", Raw: map[string]any{"attempt": 1}}
+		// seedErr 提供求评价入口所需的已确认本地订单，不依赖事件快照猜测状态。
+		if seedErr := store.Orders.Upsert(ctx, task.OrderID, db.OrderUpsertOpts{CookieID: task.AccountID, ItemID: task.ItemID, ChatID: task.ChatID, BuyerID: task.BuyerID, OrderStatus: "shipped"}); seedErr != nil {
+			t.Fatal(seedErr)
+		}
 		if // err 用于本次流程后续判断的err
 		err := center.HandleTask(ctx, task); err != nil {
 			t.Fatalf("%s should not fetch order detail: %v", trigger, err)

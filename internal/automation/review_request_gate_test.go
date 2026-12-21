@@ -63,6 +63,10 @@ func TestReviewRequestRefundGate(t *testing.T) {
 				if writeErr := fixture.store.Orders.Upsert(ctx, task.OrderID, db.OrderUpsertOpts{CookieID: task.AccountID, OrderStatus: "cancelled", PlatformSnapshot: true}); writeErr != nil {
 					t.Fatal(writeErr)
 				}
+				// intakeErr 验证统一事件入口在写入旧事实及账号暂停入队前也拒绝退款任务。
+				if intakeErr := fixture.center.HandleTask(ctx, task); !errors.Is(intakeErr, errActionNotPerformed) {
+					t.Fatalf("expected blocked event intake: %v", intakeErr)
+				}
 			}
 			if scenario == "after_queue" || scenario == "delayed" {
 				if scenario == "delayed" {
